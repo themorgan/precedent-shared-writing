@@ -130,6 +130,12 @@ Usage:
       --header-image logo.png
   python3 tools/create_word_doc.py --rebuild old/Notes.docx --out /path/to/Notes.docx
 
+`--brand` builds in the project's own brand instead of the look above: the
+faces and the light colors its visual-type and visual-palette practices
+declare (practice: visual-style-guide), read from the repository the
+manuscript sits in. Sizes, spacing and layout don't change. Each brand face
+names a common stand-in, for a reader whose computer doesn't have it.
+
 The short book name is needed only by the default footer line, so a
 document outside book-*/ that passes --footer-label or --no-footer needs
 no --short-name either.
@@ -223,7 +229,8 @@ ensure_docx()
 
 from docx import Document  # noqa: E402
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK  # noqa: E402
-from docx.oxml import OxmlElement  # noqa: E402
+from docx.opc.oxml import serialize_part_xml  # noqa: E402
+from docx.oxml import OxmlElement, parse_xml  # noqa: E402
 from docx.oxml.ns import qn  # noqa: E402
 from docx.opc.constants import RELATIONSHIP_TYPE as RT  # noqa: E402
 from docx.shared import Emu, Inches, Mm, Pt, RGBColor  # noqa: E402
@@ -285,6 +292,15 @@ MARKER_RED = "FF0000"
 MARKER_COMMENT_AUTHOR = None
 MARKER_COMMENT_AUTHOR_DEFAULT = "Draft note"
 CODE_FONT, CODE_SIZE = "Courier New", 10
+# practice: create-word-doc -- the look apply_brand() replaces under --brand.
+# None leaves Word's own: its title face and color, black text.
+BODY_FONT = "Times New Roman"
+BODY_COLOR = None
+HEADING_FONT = None
+TITLE_COLOR = None
+LINK_COLOR = "0563C1"
+RULE_COLOR = "A6A6A6"
+BRAND_FACES = ()
 CODE_SPANS = []
 
 
@@ -382,6 +398,125 @@ def style_footer(doc, size=None):
     set_style_font(style, FOOTER_FONT)
     style.font.size = Pt(size or FOOTER_SIZE)
     return style
+
+
+# practice: create-word-doc -- a brand face is often one a reader's computer
+# lacks, so the document names a common face of the same kind for Word to use
+# instead. A face that is neither fixed-width nor listed here gets Arial.
+SERIF_FACES = {"literata", "lora", "merriweather", "playfair display",
+               "crimson text", "crimson pro", "newsreader", "spectral",
+               "garamond", "eb garamond", "georgia", "times new roman"}
+
+
+def stand_in(face):
+    """The common face Word shows where `face` isn't installed."""
+    low = face.lower()
+    if "mono" in low or "code" in low or "courier" in low:
+        return "Courier New", "modern"
+    if low in SERIF_FACES or ("serif" in low and "sans" not in low):
+        return "Georgia", "roman"
+    return "Arial", "swiss"
+
+
+def read_brand(root):
+    """The brand declared in the repository at root, from its visual-type and
+    visual-palette practices (practice: visual-style-guide), read with that
+    practice's own check so there is one reader. -> ({role: face},
+    {name: hex}); stops with a reason when something is missing."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "checks"))
+    try:
+        import check_style_guide as guide
+    except ImportError:
+        sys.exit("error: --brand needs tools/checks/check_style_guide.py beside this script")
+    finally:
+        sys.path.pop(0)
+    guide.ROOT = root
+    try:
+        found = guide.load()
+    except guide.CannotRun as e:
+        sys.exit(f"error: --brand found no brand to follow: {e}")
+    for slug in ("visual-type", "visual-palette"):
+        if slug not in found:
+            sys.exit(f"error: --brand needs this repository's {slug} practice")
+    faces = {}
+    for row in guide.table(guide.rule_section(found["visual-type"][1]), "role", "face"):
+        face = re.search(r"`([^`]+)`", row[1])
+        for role in ("heading", "body", "code"):
+            if face and role in row[0].lower():
+                faces.setdefault(role, face.group(1))
+    colors = {}
+    for row in guide.table(guide.rule_section(found["visual-palette"][1]), "name", "light"):
+        light = re.search(r"#([0-9a-fA-F]{6})", row[1])
+        if light:
+            colors[row[0].lower()] = light.group(1).upper()
+    missing = ([f"a {r} face" for r in ("heading", "body") if r not in faces]
+               + [f"a color named {c.title()}" for c in
+                  ("ink", "accent", "paper", "muted", "rule") if c not in colors])
+    if missing:
+        sys.exit("error: --brand needs, in the visual-type and visual-palette "
+                 "practices: " + ", ".join(missing))
+    faces.setdefault("code", faces["body"])
+    return faces, colors
+
+
+def apply_brand(root):
+    """Build in the brand of the repository at root instead of this script's
+    own look: its faces, and its palette's light colors. Sizes, spacing and
+    layout stay as they are."""
+    global BODY_FONT, BODY_COLOR, HEADING_FONT, TITLE_COLOR, FOOTER_FONT
+    global CODE_FONT, LINK_COLOR, RULE_COLOR, TABLE_HEADER_FILL
+    global HEADING_LOOK, HEADING_2_RULE, BRAND_FACES
+    faces, colors = read_brand(root)
+    BODY_FONT = FOOTER_FONT = faces["body"]
+    HEADING_FONT, CODE_FONT = faces["heading"], faces["code"]
+    BRAND_FACES = tuple(dict.fromkeys(faces.values()))
+    BODY_COLOR = TITLE_COLOR = colors["ink"]
+    LINK_COLOR, RULE_COLOR = colors["accent"], colors["rule"]
+    TABLE_HEADER_FILL = colors["paper"]
+    # Two inks, so a level still never looks like the one above it.
+    shade = {1: "ink", 2: "ink", 3: "muted", 4: "muted"}
+    HEADING_LOOK = {level: (size, colors[shade[level]], italic, underline)
+                    for level, (size, _, italic, underline) in HEADING_LOOK.items()}
+    HEADING_2_RULE = tuple((k, colors["rule"] if k == "color" else v)
+                           for k, v in HEADING_2_RULE)
+
+
+def style_brand(doc):
+    """What the named look above doesn't reach: Word's own defaults, the
+    title, the quotation, table lines, and each brand face's stand-in."""
+    fonts = doc.styles.element.find(
+        f"{qn('w:docDefaults')}/{qn('w:rPrDefault')}/{qn('w:rPr')}/{qn('w:rFonts')}")
+    if fonts is not None:
+        fonts.attrib.clear()
+        for slot in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+            fonts.set(qn(slot), BODY_FONT)
+    set_style_font(doc.styles["Normal"], BODY_FONT)
+    for name in ("Normal", "Quote", "Title"):
+        doc.styles[name].font.color.rgb = RGBColor.from_string(BODY_COLOR)
+    doc.styles["Title"].font.color.rgb = RGBColor.from_string(TITLE_COLOR)
+    for name in ("Title", *(f"Heading {n}" for n in range(1, 10))):
+        set_style_font(doc.styles[name], HEADING_FONT)
+    doc.styles["Title"].font.bold = True
+    for name, box in (("Title", "w:pBdr"), ("Table Grid", "w:tblBorders")):
+        for borders in doc.styles[name].element.iter(qn(box)):
+            for line in borders:
+                for attr in ("w:themeColor", "w:themeTint", "w:themeShade"):
+                    line.attrib.pop(qn(attr), None)
+                line.set(qn("w:color"), RULE_COLOR)
+    for rel in doc.part.rels.values():
+        if rel.reltype != RT.FONT_TABLE:
+            continue
+        table = parse_xml(rel.target_part.blob)
+        for face in BRAND_FACES:
+            other, family = stand_in(face)
+            font = OxmlElement("w:font")
+            font.set(qn("w:name"), face)
+            for tag, val in (("w:altName", other), ("w:family", family)):
+                el = OxmlElement(tag)
+                el.set(qn("w:val"), val)
+                font.append(el)
+            table.append(font)
+        rel.target_part._blob = serialize_part_xml(table)
 
 
 def style_heading_1(doc, size=None):
@@ -846,7 +981,7 @@ def hyperlink_run(text, bold, italic):
     if italic:
         rpr.append(OxmlElement("w:i"))
     color = OxmlElement("w:color")
-    color.set(qn("w:val"), "0563C1")
+    color.set(qn("w:val"), LINK_COLOR)
     rpr.append(color)
     underline = OxmlElement("w:u")
     underline.set(qn("w:val"), "single")
@@ -1575,7 +1710,7 @@ def add_rule(doc):
     borders = OxmlElement("w:pBdr")
     bottom = OxmlElement("w:bottom")
     for key, val in (("val", "single"), ("sz", "6"), ("space", "1"),
-                     ("color", "A6A6A6")):
+                     ("color", RULE_COLOR)):
         bottom.set(qn(f"w:{key}"), val)
     borders.append(bottom)
     p_pr.insert_element_before(
@@ -1630,7 +1765,7 @@ def build_doc(manuscript_path, short_name, add_footer, date_str, contents=False,
             bookmarks[i] = ANCHORS[slug] = f"_md{len(bookmarks) + 1}"
 
     doc = Document()
-    doc.styles["Normal"].font.name = "Times New Roman"
+    doc.styles["Normal"].font.name = BODY_FONT
     doc.styles["Normal"].font.size = Pt(12)
     doc.styles["Normal"].paragraph_format.line_spacing = 1.3  # practice: create-word-doc
 
@@ -1648,6 +1783,8 @@ def build_doc(manuscript_path, short_name, add_footer, date_str, contents=False,
     style_list_bullet(doc)  # practice: create-word-doc
     style_list_number(doc)
     style_list_nested(doc)
+    if BRAND_FACES:
+        style_brand(doc)
 
     last_para = None  # practice: create-word-doc (chapter page breaks)
     # A heading with no body of its own -- a "## Part" immediately followed
@@ -1883,7 +2020,8 @@ RECORDED_PATHS = ("manuscript", "header_image")
 RECORDED_VALUES = ("short_name", "date", "footer_label", "breaks_off_because",
                    "contents_levels")
 RECORDED_FLAGS = ("no_footer", "contents", "page_numbers", "no_section_breaks",
-                  "soft_wraps", "header_on_first_page", "marker_comments")
+                  "soft_wraps", "header_on_first_page", "marker_comments",
+                  "brand")
 
 
 def repo_root(start):
@@ -2051,6 +2189,12 @@ def main():
         help="also attach each red draft note (➡️ ... ⬅️) to itself as a Word "
              "comment with the same text",
     )
+    ap.add_argument(
+        "--brand",
+        action="store_true",
+        help="use the fonts and colors of the manuscript's own repository, "
+             "from its visual-type and visual-palette practices",
+    )
     args = ap.parse_args()
     if args.rebuild is not None:
         if not args.rebuild.is_file():
@@ -2088,11 +2232,14 @@ def main():
     if not short_name and not args.no_footer and not args.footer_label:
         short_name = derive_short_name(args.manuscript)
     # practice: timestamps-carry-offset -- one shared module resolves the zone
-    repo_root = pathlib.Path(__file__).resolve().parent.parent
-    date_str = args.date or precedent_time.today(repo_root)
+    tool_root = pathlib.Path(__file__).resolve().parent.parent
+    date_str = args.date or precedent_time.today(tool_root)
 
     if args.header_image is not None and not args.header_image.is_file():
         sys.exit(f"error: {args.header_image} does not exist")
+    if args.brand:
+        here = args.manuscript.resolve().parent
+        apply_brand(repo_root(here) or here)
     doc = build_doc(args.manuscript, short_name, not args.no_footer, date_str,
                     contents=args.contents,
                     contents_levels=args.contents_levels or CONTENTS_LEVELS,
