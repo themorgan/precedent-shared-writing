@@ -870,3 +870,85 @@ PY
   exit 1
 fi
 echo "ok: a draft-marker note is red, arrows included, in text and tables; nothing around it is"
+
+# --marker-comments also makes each draft-marker note a Word comment with the
+# note's own text, in text and in a table cell; without the flag there are
+# none (Morgan, 2026-11-23).
+python3 "$SET_ROOT/tools/create_word_doc.py" "$SCRATCH/book-marker/MANUSCRIPT.md" \
+  --out "$SCRATCH/out/MarkerComments.docx" --date 2026-01-01 --marker-comments > /dev/null
+if ! OUT="$(python3 - "$SCRATCH/out/MarkerComments.docx" "$SCRATCH/out/Marker.docx" <<'PY' 2>&1
+import sys
+import docx
+d = docx.Document(sys.argv[1])
+texts = sorted(c.text for c in d.comments)
+assert texts == ["LINK THE DECK", "WHO RUNS IT"], f"comments: {texts}"
+plain = docx.Document(sys.argv[2])
+assert len(list(plain.comments)) == 0, "comments made without --marker-comments"
+PY
+)"; then
+  echo "FAIL: --marker-comments did not make one Word comment per note: $OUT" >&2
+  exit 1
+fi
+echo "ok: --marker-comments makes each draft note a Word comment with its own text, and nothing without the flag"
+
+# --brand builds in the look the manuscript's own repository declares: every
+# face and color on the page is that brand's, the flag survives a --rebuild,
+# and a repository with no brand is refused (Morgan, 2026-12-25).
+BRAND="$SCRATCH/brand"
+mkdir -p "$BRAND/.git" "$BRAND/local/practices"
+echo '{"sources": [{"level": "repo-local", "name": "local", "path": "local"}]}' > "$BRAND/precedent.json"
+cat > "$BRAND/local/practices/visual-type.md" <<'MD'
+## Rule
+| Role | Face |
+|---|---|
+| Headings | `Lora` |
+| Body | `Brand Sans` |
+| Code | `Brand Mono` |
+MD
+cat > "$BRAND/local/practices/visual-palette.md" <<'MD'
+## Rule
+| Name | Light | Dark | Use |
+|---|---|---|---|
+| Ink | `#101112` | `#FFFFFF` | Text |
+| Accent | `#202122` | `#FFFFFF` | Links |
+| Paper | `#303132` | `#000000` | Background |
+| Muted | `#404142` | `#FFFFFF` | Captions |
+| Rule | `#505152` | `#FFFFFF` | Lines |
+MD
+printf '# Title\n\n## Part\n\nA [link](https://example.com) and `code`.\n\n### Chapter\n\n#### Section\n\n> A quotation.\n\n- Item\n\n| A | B |\n|---|---|\n| c | d |\n\n---\n\nEnd.\n' > "$BRAND/DOC.md"
+python3 "$SET_ROOT/tools/create_word_doc.py" "$BRAND/DOC.md" --out "$BRAND/Doc.docx" \
+  --footer-label "Doc" --contents --brand --date 2026-01-01 > /dev/null
+python3 "$SET_ROOT/tools/create_word_doc.py" --rebuild "$BRAND/Doc.docx" --out "$BRAND/Again.docx" > /dev/null
+if ! OUT="$(python3 - "$BRAND/Doc.docx" "$BRAND/Again.docx" <<'PY' 2>&1
+import re, sys, zipfile
+import docx
+for path in sys.argv[1:]:
+    z = zipfile.ZipFile(path)
+    page = z.read("word/document.xml").decode() + "".join(
+        z.read(n).decode() for n in z.namelist() if re.fullmatch(r"word/footer\d+\.xml", n))
+    colors = set(re.findall(r'(?:w:color w:val|w:color|w:fill)="([0-9A-Fa-f]{6})"', page))
+    assert colors == {"202122", "303132", "505152"}, f"{path}: colors on the page: {colors}"
+    assert set(re.findall(r'w:ascii="([^"]+)"', page)) == {"Brand Mono"}, f"{path}: faces on the page"
+    d = docx.Document(path)
+    look = {n: (d.styles[n].font.name, str(d.styles[n].font.color.rgb)) for n in
+            ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3")}
+    assert look == {"Normal": ("Brand Sans", "101112"), "Title": ("Lora", "101112"),
+                    "Heading 1": ("Lora", "101112"), "Heading 2": ("Lora", "101112"),
+                    "Heading 3": ("Lora", "404142")}, f"{path}: {look}"
+    assert d.styles["Footer"].font.name == "Brand Sans", f"{path}: footer face"
+    fonts = z.read("word/fontTable.xml").decode()
+    named = dict(re.findall(r'w:name="([^"]+)"><w:altName w:val="([^"]+)"', fonts))
+    assert {k: named.get(k) for k in ("Lora", "Brand Sans", "Brand Mono")} == {
+        "Lora": "Georgia", "Brand Sans": "Arial", "Brand Mono": "Courier New"}, f"{path}: {named}"
+PY
+)"; then
+  echo "FAIL: --brand did not build in the repository's own look: $OUT" >&2
+  exit 1
+fi
+rm "$BRAND/local/practices/visual-type.md"
+if OUT="$(python3 "$SET_ROOT/tools/create_word_doc.py" "$BRAND/DOC.md" --out "$BRAND/No.docx" --no-footer --brand 2>&1)" \
+   || ! grep -q "visual-type" <<<"$OUT"; then
+  echo "FAIL: --brand built with no type table declared, or did not say so: $OUT" >&2
+  exit 1
+fi
+echo "ok: --brand uses the repository's own faces and colors, survives a rebuild, and refuses without them"

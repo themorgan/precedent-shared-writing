@@ -135,6 +135,20 @@ brainstorm -- and only on their word: it needs `--breaks-off-because
 anything. `build_doc()` called directly takes no such argument; a script
 that calls it with `section_breaks=False` answers for the same consent.
 
+**A project with a brand builds in it with `--brand`.** The document takes
+the faces and the light colors that the project's own `visual-type` and
+`visual-palette` practices declare
+([visual-style-guide](visual-style-guide.md)), read from the repository the
+manuscript sits in. The palette needs rows named Ink, Accent, Paper, Muted and
+Rule, and the type table a headings and a body row; without them the script
+stops and says what is missing. Ink colors the text, the title and Heading 1
+and 2, Muted colors Heading 3 and 4, Accent the links, Paper a table's header
+row, and Rule every line. Sizes, spacing and layout stay the same. The logo
+still comes from `--header-image`. Without the flag nothing changes: which of
+a project's documents carry its brand is that project's own rule. **A reader
+whose computer lacks a brand face sees a common stand-in** (Georgia, Arial or
+Courier New), so when the exact look matters, send a PDF.
+
 **A running header is optional: `--header-image PATH`**
 (`header_image=` to `build_doc()`). It puts a small copy of the image --
 a logo, 0.6 inch tall -- centered in the header of every page but the
